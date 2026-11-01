@@ -1,0 +1,7 @@
+V1 GARMENTS DIRECT DATABASE UPDATE
+
+Use the same host, port and database as the backend Vercel Production DATABASE_URL.
+Back up the database. Open DIRECT-DATABASE-UPDATE.sql in DBeaver and execute the entire script, including BEGIN and COMMIT.
+Commit the connection if DBeaver still shows an active manual transaction. The final query must return all nine column names.
+Redeploy the backend. Vercel runs its read-only preflight automatically.
+No local npm migration commands are needed. Existing orders, customer records, stock and rewards are preserved.
