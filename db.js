@@ -24,4 +24,6 @@ const pool = new Pool({
   statement_timeout: 30000
 })
 
+
+
 module.exports = pool
