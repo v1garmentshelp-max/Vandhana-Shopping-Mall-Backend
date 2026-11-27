@@ -1,4 +1,4 @@
-const COD_ADVANCE_THRESHOLD = 500;
+const COD_ADVANCE_THRESHOLD = 150;
 const COD_ADVANCE_FEE = 150;
 const money = value => Math.round(Number(value) * 100) / 100;
 const totalsOf = sale => typeof sale.totals === 'string' ? JSON.parse(sale.totals) : sale.totals || {};

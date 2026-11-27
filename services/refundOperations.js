@@ -64,8 +64,10 @@ async function initiate(staff, rawKind, id, body = {}) {
     const previous = (await db.query('SELECT * FROM order_refund_operations WHERE kind=$1 AND request_id=$2', [kind, String(id)])).rows[0];
     if (previous?.status === 'PROCESSED') return { ok: true, operation: publicOperation(previous) };
     if (previous?.status === 'FAILED') throw error('This refund failed. Reconcile it with Razorpay support before creating any replacement refund.');
-    if (amount > 0 && String(sale.payment_method).toUpperCase() === 'COD') throw error('Send the approved COD refund by bank or UPI, then record its transfer reference.');
-    if (amount > 0 && !['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(String(sale.payment_status).toUpperCase())) throw error('A captured payment must be reconciled before refunding.');
+    const codAdvanceCancellation = amount > 0 && kind === 'CANCELLATION' && String(sale.payment_method).toUpperCase() === 'COD'
+      && Number(sale.totals?.policy_version) >= 4 && amount === Math.round(Number(sale.totals?.cod_advance_paid || 0)*100);
+    if (amount > 0 && String(sale.payment_method).toUpperCase() === 'COD' && !codAdvanceCancellation) throw error('Send the approved COD return refund by bank or UPI, then record its transfer reference.');
+    if (amount > 0 && !codAdvanceCancellation && !['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(String(sale.payment_status).toUpperCase())) throw error('A captured payment must be reconciled before refunding.');
     if (amount > 0 && (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET)) throw error('Configure the payment provider before initiating a refund.', 503);
     const gateway = new Razorpay({});
     let payment = null;
@@ -74,7 +76,7 @@ async function initiate(staff, rawKind, id, body = {}) {
       if (!payment) throw error('The original payment reference is missing. Review this order.');
       const { data: remote } = await gateway.client.get(`/payments/${encodeURIComponent(payment.razorpay_payment_id)}`);
       if (remote?.id !== payment.razorpay_payment_id || remote.order_id !== payment.razorpay_order_id
-        || remote.currency !== 'INR' || Number(remote.amount) !== Math.round(Number(sale.total)*100)
+        || remote.currency !== 'INR' || Number(remote.amount) !== Math.round(Number(codAdvanceCancellation ? sale.totals.cod_advance_paid : sale.total)*100)
         || !['captured','refunded'].includes(remote.status)) throw error('The saved order and captured payment do not match.');
       if (!previous && amount > Number(remote.amount)-Number(remote.amount_refunded || 0)) throw error('The payment has already been refunded. Reconcile its refunds before continuing.');
     }

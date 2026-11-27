@@ -79,11 +79,12 @@ async function eligibility(id) {
   try {
     const basis = orderRefundBasis(s.sale, s.items);
     const paid = String(s.sale.payment_status).toUpperCase() === 'PAID';
+    const advance = Number(s.sale.totals?.policy_version) >= 4 && String(s.sale.payment_method).toUpperCase() === 'COD' ? Number(s.sale.totals?.cod_advance_paid || 0) : 0;
     refund = {
-      product_amount: paid ? basis.cash_paise / 100 : 0,
+      product_amount: paid ? basis.cash_paise / 100 : advance,
       reward_points: basis.points,
-      excluded_fees: basis.excluded_fees_paise / 100,
-      note: paid ? 'Only the product amount paid is refundable. Delivery and COD charges are excluded.' : Number(s.sale.totals?.cod_advance_paid || 0) > 0 ? 'The COD advance covers non-refundable charges. No product payment has been collected. Redeemed points are restored after cancellation is confirmed.' : 'No cash refund is due for an unpaid order. Redeemed points are restored after cancellation is confirmed.'
+      excluded_fees: Math.max(0, basis.excluded_fees_paise - Math.round(advance*100)) / 100,
+      note: paid ? 'The paid product amount is refundable before dispatch.' : advance > 0 ? 'The verified ₹150 COD advance is refundable when cancellation is confirmed before dispatch.' : 'No cash refund is due for an unpaid order. Redeemed points are restored after cancellation is confirmed.'
     };
   } catch (e) {
     refund = {
@@ -109,8 +110,9 @@ async function requestCancellation(user, id, body, staff = null) {
     if (!allowed.eligible) throw error(allowed.reason);
     const basis = orderRefundBasis(s.sale, s.items);
     const paid = String(s.sale.payment_status).toUpperCase() === 'PAID';
+    const advance = Number(s.sale.totals?.policy_version) >= 4 && String(s.sale.payment_method).toUpperCase() === 'COD' ? Number(s.sale.totals?.cod_advance_paid || 0) : 0;
     const row = (await db.query(`INSERT INTO storefront_cancellations(sale_id,user_id,reason,refund_amount_paise,refund_points,excluded_fees_paise,source,requested_by)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [id, user.id, reason, paid ? basis.cash_paise : 0, basis.points, basis.excluded_fees_paise, staff ? 'ADMIN' : 'CUSTOMER', staff?.id || null])).rows[0];
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [id, user.id, reason, paid ? basis.cash_paise : Math.round(advance*100), basis.points, Math.max(0, basis.excluded_fees_paise - Math.round(advance*100)), staff ? 'ADMIN' : 'CUSTOMER', staff?.id || null])).rows[0];
     return publicRequest(row);
   }));
 }
@@ -197,7 +199,8 @@ async function processCancellation(staff, id) {
         await db.query("UPDATE sales SET status='CANCELLED',updated_at=now() WHERE id=$1", [id]);
         await db.query("UPDATE shipments SET status='CANCELLED',raw_status='CANCELLED',updated_at=now() WHERE sale_id=$1", [id]);
         await db.query("INSERT INTO order_cancellations(sale_id,payment_type,reason,cancellation_source,created_at) VALUES($1,$2,$3,$4,now()) ON CONFLICT DO NOTHING", [id, fresh.sale.payment_method, fresh.request.reason, String(fresh.request.source || 'CUSTOMER').toLowerCase()]);
-        const cash = String(fresh.sale.payment_status).toUpperCase() === 'PAID' ? basis.cash_paise : 0;
+        const advance = Number(fresh.sale.totals?.policy_version) >= 4 && String(fresh.sale.payment_method).toUpperCase() === 'COD' ? Number(fresh.sale.totals?.cod_advance_paid || 0) : 0;
+        const cash = String(fresh.sale.payment_status).toUpperCase() === 'PAID' ? basis.cash_paise : Math.round(advance * 100);
         const row = (await db.query(`UPDATE storefront_cancellations SET status='COMPLETED',refund_amount_paise=$2,refund_status=$3,processed_by=$4,last_error=NULL,updated_at=now() WHERE sale_id=$1 RETURNING *`, [id, cash, cash ? 'PENDING_REFUND' : 'NOT_DUE', staff.id])).rows[0];
         return publicRequest(row);
       });

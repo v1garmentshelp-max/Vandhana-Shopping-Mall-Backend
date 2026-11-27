@@ -77,6 +77,7 @@ function makeQuote(rows, requestedPoints, settings = {}, paymentMethod = null) {
   const maxRewardPoints = redemptionLimit(items, subtotal);
   if (points > maxRewardPoints) throw redemptionLimitError(maxRewardPoints);
   const payable = money(subtotal + shipping - points);
+  if (paymentMethod === 'COD' && payable < 150) throw fail('Cash on delivery requires a minimum order payable of ₹150. Choose online payment or add items.', 409, 'COD_MINIMUM_TOTAL');
   const quote = {
     items,
     offers: promotion.offers,

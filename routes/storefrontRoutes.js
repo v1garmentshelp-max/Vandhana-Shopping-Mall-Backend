@@ -47,7 +47,7 @@ router.get('/admin/offers/shiwang', wrap(async (req, res) => {
 }));
 router.get('/admin/cancellations', wrap(async (req, res) => {
   const branch = String(req.user.role_enum || req.user.role) === 'SUPER_ADMIN' ? null : Number(req.user.branch_id || 0);
-  const rows = await pool.query(`SELECT c.*,s.branch_id,s.customer_name,s.customer_email,s.payment_method,s.status AS order_status
+  const rows = await pool.query(`SELECT c.*,s.branch_id,s.customer_name,s.customer_email,s.payment_method,s.totals,s.status AS order_status
     FROM storefront_cancellations c JOIN sales s ON s.id=c.sale_id
     WHERE ($1::bigint IS NULL OR s.branch_id=$1) ORDER BY c.created_at DESC LIMIT 200`, [branch]);
   res.json(rows.rows);
@@ -86,7 +86,7 @@ const owner = wrap(async (req, _res, next) => {
 router.get('/orders/:id/cancellation', owner, wrap(async (req, res) => res.json(await cancellations.eligibility(req.params.id))));
 router.post('/orders/:id/cancel', owner, wrap(async (req, res) => res.status(202).json(await cancellations.requestCancellation(req.customer, req.params.id, req.body))));
 router.use((req, _res, next) => {
-  if (req.method === 'POST' && ['/checkout/quote', '/checkouts'].includes(req.path)) req.body.quote_version = 2;
+  if (req.method === 'POST' && ['/checkout/quote', '/checkouts'].includes(req.path)) req.body.quote_version = 3;
   next();
 });
 router.use(require('./mobileRoutes'));

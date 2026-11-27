@@ -22,7 +22,7 @@ async function prepareReturnRefund(db, id) {
   const previous = (await db.query(`SELECT i.* FROM return_items i JOIN return_requests r ON r.id=i.request_id
     WHERE r.sale_id=$1 AND r.id<>$2 AND (r.created_at<$3 OR (r.created_at=$3 AND r.id<$2))
     AND upper(r.status::text) NOT IN ('REJECTED','CANCELLED')`, [request.sale_id, id, request.created_at])).rows;
-  const result = selectedRefund(orderRefundBasis(sale, items), selected, previous);
+  const result = selectedRefund(orderRefundBasis(sale, items, { includeCodAdvance: !!request.refund_exception_reason }), selected, previous);
   for (let index = 0; index < selected.length; index++) {
     await db.query('UPDATE return_items SET refund_cash_paise=$2,refund_points=$3 WHERE id=$1', [selected[index].id, result.lines[index].cash_paise, result.lines[index].points]);
   }
@@ -35,6 +35,7 @@ function publicRefund(request) {
     amount_paise: Number(request.refund_amount_paise || 0),
     reward_points: Number(request.refund_points || 0),
     excluded_delivery_and_cod: Number(request.excluded_fees_paise || 0) / 100,
+    refund_exception_reason: request.refund_exception_reason || null,
     currency: 'INR',
     status: request.refund_status,
     reference: request.refund_reference || null,
@@ -53,7 +54,9 @@ async function verifyRefund(db, sale, amount, body, kind, id) {
   const duplicate = await db.query(`SELECT refund_reference FROM return_requests WHERE refund_reference=$1
     UNION ALL SELECT refund_reference FROM storefront_cancellations WHERE refund_reference=$1`, [reference]);
   if (duplicate.rowCount) throw error('This refund reference is already recorded against another request.');
-  if (String(sale.payment_method).toUpperCase() === 'COD') {
+  const codAdvanceCancellation = kind === 'CANCELLATION' && String(sale.payment_method).toUpperCase() === 'COD'
+    && Number(sale.totals?.policy_version) >= 4 && amount === Math.round(Number(sale.totals?.cod_advance_paid || 0) * 100);
+  if (String(sale.payment_method).toUpperCase() === 'COD' && !codAdvanceCancellation) {
     if (kind === 'RETURN') {
       const delivered = (await db.query("SELECT id FROM shipments WHERE sale_id=$1 AND upper(status::text)='DELIVERED' AND delivered_at IS NOT NULL LIMIT 1",[sale.id])).rows[0];
       if (!delivered || ['CANCELLED','RTO'].includes(String(sale.status).toUpperCase())) throw error('COD delivery and collection must be confirmed before refunding the product amount.');

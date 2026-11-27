@@ -12,9 +12,10 @@ async function eligibility(db, saleId, now = Date.now()) {
   const deliveries = (await db.query("SELECT delivered_at FROM shipments WHERE sale_id=$1 AND upper(status::text)='DELIVERED' ORDER BY delivered_at DESC NULLS LAST", [saleId])).rows;
   const deliveredAt = deliveries[0]?.delivered_at;
   const deliveredTime = deliveredAt ? new Date(deliveredAt).getTime() : NaN;
-  const deadline = Number.isFinite(deliveredTime) ? new Date(deliveredTime + policy.window_days * 86400000).toISOString() : null;
+  const newCodPolicy = String(sale.payment_method).toUpperCase() === 'COD' && Number(sale.totals?.policy_version) >= 4;
+  const deadline = !newCodPolicy && Number.isFinite(deliveredTime) ? new Date(deliveredTime + policy.window_days * 86400000).toISOString() : null;
   let reason = deliveries.length ? 'Delivery date is awaiting confirmation. Please contact the store.' : 'Order not delivered yet.';
-  const within = !!deadline && now >= deliveredTime && now <= new Date(deadline).getTime();
+  const within = Number.isFinite(deliveredTime) && now >= deliveredTime && (newCodPolicy || !!deadline && now <= new Date(deadline).getTime());
   if (deadline && !within) reason = 'The 7-day return window has ended.';
   const rows = (await db.query(`WITH RECURSIVE inner_categories AS (
     SELECT id FROM product_categories WHERE regexp_replace(lower(name),'[^a-z]','','g') IN ('innerwear','underwear','lingerie','intimates')
@@ -42,7 +43,7 @@ async function eligibility(db, saleId, now = Date.now()) {
   return {
     ok,
     reason: ok ? null : items.every(i => i.is_innerwear) ? 'Innerwear cannot be returned.' : items.some(i => i.remaining_qty === 0) && within ? 'A return has already been requested.' : reason,
-    policy,
+    policy: newCodPolicy ? { ...policy, window_days: null, text: 'Return requests may be made after delivery for this COD order. Replacement is preferred for damage/size issues.' } : policy,
     delivered_at: deliveredAt || null,
     deadline,
     items
@@ -71,11 +72,14 @@ function selectedItems(el, input) {
 async function createReturn(pool, saleId, body) {
   const reason = String(body.reason || '').trim().slice(0, 1500);
   if (reason.length < 10) throw fail('Describe the reason in at least 10 characters.');
+  const reasonCode = String(body.reason_code || 'OTHER').toUpperCase();
+  if (!['DAMAGED','SIZE_ISSUE','OTHER'].includes(reasonCode)) throw fail('Choose a valid return reason.');
+  if (body.type === 'REPLACE' && reasonCode === 'OTHER') throw fail('Replacement requests must be for damage or a size problem.');
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
     await db.query('SELECT id FROM sales WHERE id=$1 FOR UPDATE', [saleId]);
-    const items = selectedItems(await eligibility(db, saleId), body.items);
+    const items = selectedItems(await eligibility(db, saleId), body.items).map(item => ({ ...item, reason_code: reasonCode }));
     const sale = (await db.query('SELECT * FROM sales WHERE id=$1', [saleId])).rows[0];
     const result = await db.query(`INSERT INTO return_requests(sale_id,customer_email,customer_mobile,type,reason,notes,status)
       VALUES($1,$2,$3,$4,$5,$6,'REQUESTED') RETURNING id,status,created_at`, [saleId, sale.customer_email, sale.customer_mobile, body.type === 'REPLACE' ? 'REPLACE' : 'RETURN', reason, String(body.notes || 'Requested from the store app').slice(0, 1000)]);

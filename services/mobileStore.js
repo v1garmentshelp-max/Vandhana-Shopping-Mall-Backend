@@ -1,5 +1,5 @@
 const { fail, money, integer } = require('./mobileRules')
-const policy = { window_days: 7, innerwear_returns: false, text: 'Request a return within 7 days of delivery. Innerwear cannot be returned.' }
+const policy = { window_days: 7, innerwear_returns: false, text: 'New COD orders allow a return request after delivery; earlier orders retain their original return window. Normal COD returns exclude the ₹150 advance, except when a damage/size replacement cannot be supplied.' }
 const hex = value => /^#[a-f0-9]{6}$/i.test(String(value))
 async function config(db) {
   const q = await db.query('SELECT config,updated_at FROM mobile_store_settings WHERE id=true')

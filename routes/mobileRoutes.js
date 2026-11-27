@@ -172,8 +172,8 @@ router.post('/delivery/estimate', wrap(async (req, res) => {
   res.json(await require('../services/deliveryEstimate').estimate({ db: pool, branchId: checkout.branch(), pincode: req.body.pincode, paymentMethod: req.body.payment_method, items: q.items }));
 }));
 router.post('/checkout/quote', wrap(async (req, res) => {
-  if (Number(req.body.quote_version) === 2 && !['COD', 'ONLINE'].includes(req.body.payment_method)) throw fail('Choose a payment method.', 400, 'PAYMENT_METHOD_REQUIRED');
-  res.json(await checkout.quote(pool, req.customer.id, req.body.reward_points, false, Number(req.body.quote_version) === 2 ? req.body.payment_method : null));
+  if (Number(req.body.quote_version) >= 2 && !['COD', 'ONLINE'].includes(req.body.payment_method)) throw fail('Choose a payment method.', 400, 'PAYMENT_METHOD_REQUIRED');
+  res.json(await checkout.quote(pool, req.customer.id, req.body.reward_points, false, Number(req.body.quote_version) >= 2 ? req.body.payment_method : null));
 }));
 router.post('/checkouts', wrap(async (req, res) => res.json(await checkout.create(req.customer, req.body))));
 router.post('/checkouts/:key/pay', wrap(async (req, res) => res.json(await checkout.paymentOrder(req.customer, req.params.key))));

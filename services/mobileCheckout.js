@@ -130,8 +130,8 @@ async function create(user, body) {
     method,
     fingerprint: body.fingerprint,
     points: body.reward_points || 0,
-    ...(Number(body.quote_version) === 2 ? {
-      quote_version: 2
+    ...(Number(body.quote_version) >= 2 ? {
+      quote_version: Number(body.quote_version)
     } : {})
   })).digest('hex');
   let newCheckout = false;
@@ -145,8 +145,8 @@ async function create(user, body) {
       return owned(db, user.id, key);
     }
     newCheckout = true;
-    if (method === 'COD' && Number(body.quote_version) !== 2) throw fail('Refresh checkout to review the COD advance payment and updated total.', 409, 'CHECKOUT_UPDATE_REQUIRED');
-    const q = await quote(db, user.id, body.reward_points, true, Number(body.quote_version) === 2 ? method : null);
+    if (method === 'COD' && Number(body.quote_version) !== 3) throw fail('Update V1 Garments to the latest version to review the new ₹150 COD advance and return policy.', 409, 'CHECKOUT_UPDATE_REQUIRED');
+    const q = await quote(db, user.id, body.reward_points, true, Number(body.quote_version) >= 2 ? method : null);
     if (q.fingerprint !== body.fingerprint) throw fail('Your bag or prices changed. Review the updated total before placing your order.', 409, 'QUOTE_CHANGED');
     if ((method === 'ONLINE' || q.cod_advance > 0) && (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET)) throw fail('Secure payment is temporarily unavailable. Please try again later.', 503, 'ONLINE_UNAVAILABLE');
     const delivery = await require('./deliveryEstimate').estimate({ db, branchId: branch(), pincode: address.pincode, paymentMethod: method, items: q.items });

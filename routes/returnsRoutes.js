@@ -322,6 +322,8 @@ router.get('/returns/:id', requireStaff, async (req, res) => {
         refund_status: row.refund_status,
         refund_operation: (await pool.query("SELECT status,provider,provider_refund_id FROM order_refund_operations WHERE kind='RETURN' AND request_id=$1",[String(row.id)])).rows[0] || null,
         refund: row.refund_amount_paise == null ? null : refunds.publicRefund(row),
+        refund_exception_reason: row.refund_exception_reason || null,
+        refund_exception_note: row.refund_exception_note || null,
         created_at: row.created_at,
         updated_at: row.updated_at,
         customer_email: row.customer_email,
@@ -400,6 +402,8 @@ router.post('/returns/:id/details', requireStaff, async (req, res) => {
         refund_status: row.refund_status,
         refund_operation: (await pool.query("SELECT status,provider,provider_refund_id FROM order_refund_operations WHERE kind='RETURN' AND request_id=$1",[String(row.id)])).rows[0] || null,
         refund: row.refund_amount_paise == null ? null : refunds.publicRefund(row),
+        refund_exception_reason: row.refund_exception_reason || null,
+        refund_exception_note: row.refund_exception_note || null,
         created_at: row.created_at,
         updated_at: row.updated_at,
         customer_email: row.customer_email,
@@ -420,6 +424,44 @@ router.post('/returns/:id/details', requireStaff, async (req, res) => {
       message: e.message || 'save failed'
     });
   }
+});
+// Only authorised staff may waive the COD advance when damage/size replacement is unavailable.
+router.post('/returns/:id/replacement-unavailable', requireStaff, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const initial = (await pool.query('SELECT sale_id FROM return_requests WHERE id=$1', [id])).rows[0];
+    if (!initial) return res.status(404).json({ message: 'Replacement request not found.' });
+    const result = await require('../services/orderCancellation').locked(initial.sale_id, async db => {
+      await db.query('BEGIN');
+      try {
+        const sale = (await db.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [initial.sale_id])).rows[0];
+        require('../services/orderCancellation').staffAccess(req.user, sale);
+        const request = (await db.query('SELECT * FROM return_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
+        if (String(sale.payment_method).toUpperCase() !== 'COD' || Number(sale.totals?.policy_version) < 4 ||
+          Number(sale.totals?.cod_advance_paid || 0) <= 0) throw Object.assign(new Error('This exception applies only to new COD orders with a paid advance.'), { status: 409 });
+        if (request.type !== 'REPLACE' || !['REQUESTED','APPROVED','RECEIVED'].includes(request.status) || request.refund_status === 'REFUNDED')
+          throw Object.assign(new Error('Only an open damage/size replacement request can be converted.'), { status: 409 });
+        const reason = String(req.body?.reason || '').toUpperCase();
+        const note = String(req.body?.note || '').trim().slice(0, 1000);
+        if (!['DAMAGED','SIZE_ISSUE'].includes(reason) || req.body?.stock_unavailable_confirmed !== true || note.length < 15)
+          throw Object.assign(new Error('Confirm damage or size issue, verify replacement is unavailable, and provide an audit note of at least 15 characters.'), { status: 400 });
+        const allowed = (await db.query("SELECT COUNT(*)::int AS n FROM return_items WHERE request_id=$1 AND reason_code=$2", [id, reason])).rows[0].n;
+        if (!allowed) throw Object.assign(new Error('The customer must first request a matching damage or size replacement.'), { status: 409 });
+        const existing = (await db.query("SELECT id FROM order_refund_operations WHERE kind='RETURN' AND request_id=$1 LIMIT 1", [String(id)])).rows[0];
+        if (existing || request.refund_reference || request.items_received_at && request.refund_status === 'REFUNDED')
+          throw Object.assign(new Error('A refund operation is already recorded. Reconcile it before making a change.'), { status: 409 });
+        await db.query(`UPDATE return_requests SET type='RETURN',refund_exception_reason=$2,refund_exception_note=$3,
+          refund_exception_at=now(),notes=concat_ws(E'\n',notes,'Replacement unavailable (verified by staff): '||$3),
+          refund_amount_paise=NULL,refund_points=NULL,excluded_fees_paise=NULL,
+          refund_status=CASE WHEN status IN ('APPROVED','RECEIVED') THEN 'PENDING_REFUND' ELSE NULL END,updated_at=now()
+          WHERE id=$1`, [id, reason, note]);
+        const calculated = await refunds.prepareReturnRefund(db, id);
+        await db.query('COMMIT');
+        return { ok: true, refund: refunds.publicRefund(calculated), message: 'Replacement marked unavailable. Refund now includes the applicable COD advance; receive and inspect items before sending a transfer.' };
+      } catch (e) { await db.query('ROLLBACK'); throw e; }
+    });
+    res.json(result);
+  } catch (e) { res.status(e.status || 500).json({ message: e.status ? e.message : 'Could not confirm replacement exception; verify migration and return status.' }); }
 });
 router.post('/returns/:id/approve', requireStaff, async (req, res) => {
   try {

@@ -23,7 +23,8 @@
     "preflight:razorpay": "node scripts/preflightRazorpay.js",
     "test:razorpay": "node --test tests/razorpay*.test.js tests/mobileCheckout.test.js tests/commerceIntegration.test.js",
     "test:operations": "node --test tests/*.test.js",
-    "migrate:returns": "node scripts/migrateReturnCouriers.js"
+    "migrate:returns": "node scripts/migrateReturnCouriers.js",
+    "test:cod-v4": "node --test tests/codV4Policy.test.js"
   },
   "engines": {
     "node": "24.x"

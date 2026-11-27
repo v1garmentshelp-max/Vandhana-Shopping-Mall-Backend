@@ -14,10 +14,11 @@ function policy() {
     return value;
   };
   return {
-    version: 3,
-    cod_advance_threshold: 500,
+    version: 4,
+    cod_advance_threshold: 150,
     cod_advance_fee: 150,
-    cod_advance_refundable: false,
+    cod_advance_refundable_before_dispatch: true,
+    cod_advance_refundable_after_dispatch: false,
     free_shipping_threshold: number('STORE_FREE_SHIPPING_THRESHOLD', 1000),
     delivery_below_threshold: number('STORE_DELIVERY_BELOW_THRESHOLD', 30),
     cod_below_threshold: number('STORE_COD_BELOW_THRESHOLD', 10),
@@ -33,11 +34,13 @@ function policy() {
 function deliveryCharges(subtotal, method, config = policy()) {
   if (!['COD', 'ONLINE'].includes(method)) throw error('Choose cash on delivery or online payment.', 400, 'PAYMENT_METHOD_REQUIRED');
   const below = paise(subtotal) < paise(config.free_shipping_threshold);
-  const delivery = below ? paise(config.delivery_below_threshold) : 0;
+  // New COD policy: the ₹150 is a partial payment, not an additional charge.
+  // COD delivery and COD surcharge are zero. Online delivery rules are unchanged.
+  const delivery = method === 'COD' ? 0 : below ? paise(config.delivery_below_threshold) : 0;
   const advance = require('./codAdvancePolicy').advanceFor(subtotal, method);
-  const cod = advance ? paise(advance) : method === 'COD' ? paise(below ? config.cod_below_threshold : config.cod_at_or_above_threshold) : 0;
+  const cod = 0;
   return {
-    policy_version: 3,
+    policy_version: 4,
     cod_advance: advance,
     payment_method: method,
     delivery_fee: delivery / 100,
@@ -49,7 +52,7 @@ function cancellationEligibility(sale, shipments = [], workflow = null, request 
   const created = new Date(sale.created_at).getTime();
   const deadline = Number.isFinite(created) ? new Date(created + 7 * 86400000).toISOString() : null;
   let reason = null;
-  if (request) reason = request.status === 'COMPLETED' ? 'This order is cancelled.' : 'Your cancellation request is already being processed.';else if (!deadline || now < created || now > new Date(deadline).getTime()) reason = 'The 7-day cancellation window has ended.';else if (!['PLACED', 'CONFIRMED', 'PACKED', 'PROCESSING', 'NEW', 'PENDING'].includes(String(sale.status).toUpperCase())) reason = 'Cancellation is unavailable after dispatch. Eligible items can be returned within 7 days of delivery.';else if (shipments.some(s => s.delivered_at || !['NEW', 'CREATED', 'CONFIRMED', 'PACKED', 'AWB_ASSIGNED', 'AWB ASSIGNED', 'PICKUP SCHEDULED', 'PICKUP_SCHEDULED', 'PICKUP GENERATED', 'PICKUP_GENERATED'].includes(String(s.status).toUpperCase()))) reason = 'The shipment has progressed. Contact the store to check the delivery or return options.';else if (workflow?.create_attempted && !shipments.some(s => s.shiprocket_order_id)) reason = 'The carrier booking needs store review before cancellation.';
+  if (request) reason = request.status === 'COMPLETED' ? 'This order is cancelled.' : 'Your cancellation request is already being processed.';else if (!(Number(sale.totals?.policy_version) >= 4) && (!deadline || now < created || now > new Date(deadline).getTime())) reason = 'The 7-day cancellation window has ended.';else if (!['PLACED', 'CONFIRMED', 'PACKED', 'PROCESSING', 'NEW', 'PENDING'].includes(String(sale.status).toUpperCase())) reason = 'Cancellation is unavailable after dispatch through self-service. Contact the store if you need to refuse delivery, or request an eligible return after delivery.';else if (shipments.some(s => s.delivered_at || !['NEW', 'CREATED', 'CONFIRMED', 'PACKED', 'AWB_ASSIGNED', 'AWB ASSIGNED', 'PICKUP SCHEDULED', 'PICKUP_SCHEDULED', 'PICKUP GENERATED', 'PICKUP_GENERATED'].includes(String(s.status).toUpperCase()))) reason = 'The shipment has progressed. Contact the store to check the delivery or return options.';else if (workflow?.create_attempted && !shipments.some(s => s.shiprocket_order_id)) reason = 'The carrier booking needs store review before cancellation.';
   return {
     eligible: !reason,
     reason,
@@ -69,7 +72,7 @@ function allocate(total, weights) {
   for (const e of [...entries].sort((a, b) => b.remainder - a.remainder || a.index - b.index)) if (left-- > 0) e.base++;
   return entries.map(e => e.base);
 }
-function orderRefundBasis(sale, items) {
+function orderRefundBasis(sale, items, { includeCodAdvance = false } = {}) {
   const totals = typeof sale.totals === 'string' ? JSON.parse(sale.totals) : sale.totals || {};
   const feeValue = totals.shipping ?? totals.convenience;
   if (feeValue == null) throw error('Delivery charges were not recorded for this older order. The store must verify its original invoice before refunding.');
@@ -81,13 +84,20 @@ function orderRefundBasis(sale, items) {
   const subtotal = weights.reduce((a, b) => a + b, 0);
   const points = Number(totals.reward_points ?? totals.rewardPoints ?? totals.rewardDiscount ?? 0);
   if (!Number.isSafeInteger(points) || points < 0 || points * 100 > subtotal + fees) throw error('The saved reward discount needs store review.');
-  const cash = Math.max(0, Math.min(subtotal - Math.min(subtotal, points * 100), total - fees));
+  const grossCash = Math.max(0, Math.min(subtotal - Math.min(subtotal, points * 100), total - fees));
+  const advancePaid = String(sale.payment_method).toUpperCase() === 'COD' && Number(totals.policy_version) >= 4
+    ? paise(totals.cod_advance_paid || 0) : 0;
+  if (advancePaid > grossCash) throw error('The COD refund exceeds the collected product amount. Review this order.');
+  const withheld = includeCodAdvance ? 0 : advancePaid;
+  const cash = grossCash - withheld;
   const cashLines = allocate(cash, weights);
   const pointLines = allocate(points, weights);
   return {
     cash_paise: cash,
     points,
-    excluded_fees_paise: fees,
+    excluded_fees_paise: fees + withheld,
+    cod_advance_withheld_paise: withheld,
+    cod_advance_paid_paise: advancePaid,
     lines: ordered.map((item, index) => ({
       sale_item_id: item.id,
       variant_id: item.variant_id,
